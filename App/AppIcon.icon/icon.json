@@ -1,0 +1,144 @@
+{
+  "fill-specializations": [
+    {
+      "value": {
+        "linear-gradient": [
+          "srgb:0.18431,0.65882,0.45490,1.00000",
+          "srgb:0.03922,0.27451,0.21176,1.00000"
+        ],
+        "orientation": {
+          "start": {
+            "x": 0.5,
+            "y": 0
+          },
+          "stop": {
+            "x": 0.5,
+            "y": 1
+          }
+        }
+      }
+    },
+    {
+      "appearance": "dark",
+      "value": {
+        "linear-gradient": [
+          "srgb:0.07843,0.20784,0.16471,1.00000",
+          "srgb:0.01569,0.04706,0.03529,1.00000"
+        ],
+        "orientation": {
+          "start": {
+            "x": 0.5,
+            "y": 0
+          },
+          "stop": {
+            "x": 0.5,
+            "y": 1
+          }
+        }
+      }
+    }
+  ],
+  "groups": [
+    {
+      "name": "tape",
+      "layers": [
+        {
+          "image-name": "marks.svg",
+          "name": "marks",
+          "glass": false
+        },
+        {
+          "image-name": "band.svg",
+          "name": "band",
+          "glass": true
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.7
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      },
+      "specular": true
+    },
+    {
+      "name": "end",
+      "layers": [
+        {
+          "image-name": "end.svg",
+          "name": "end",
+          "glass": true
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.5
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      },
+      "specular": true
+    },
+    {
+      "name": "picture",
+      "layers": [
+        {
+          "image-name": "near.svg",
+          "name": "near",
+          "glass": true
+        },
+        {
+          "image-name": "far.svg",
+          "name": "far",
+          "glass": true
+        },
+        {
+          "image-name": "sun.svg",
+          "name": "sun",
+          "glass": false
+        },
+        {
+          "image-name": "sky.svg",
+          "name": "sky",
+          "glass": false
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      },
+      "specular": true
+    },
+    {
+      "name": "print",
+      "layers": [
+        {
+          "image-name": "print.svg",
+          "name": "print",
+          "glass": true
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.6
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      },
+      "specular": true
+    }
+  ],
+  "supported-platforms": {
+    "squares": [
+      "iOS"
+    ]
+  }
+}
