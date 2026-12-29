@@ -13,7 +13,7 @@ struct TIFF {
         var texts: [Tag: String] = [:]
         subscript(_ tag: Tag) -> [Int]? { values[tag] }
         func value(_ tag: Tag) -> Int { values[tag]?.first ?? 0 }
-        var pixels: Int { value(.width) * value(.height) }
+        var pixels: Double { Double(value(.width)) * Double(value(.height)) }   // damaged files claim sizes that no Int can hold
         /// The full-size sensor data, either still in its colour mosaic or already demosaiced as in Apple ProRAW.
         var isRAW: Bool { value(.subfileType) == 0 && [32803, 34892].contains(value(.photometric)) }
         /// JPEG-compressed YCbCr in one piece. RAW data and masks are JPEG-compressed too, but not YCbCr.
@@ -55,7 +55,8 @@ struct TIFF {
     /// Width and height of the photo in the RAW data. ImageIO answers with these on the Mac, but with the preview's on iOS.
     func rawSize() throws -> [Int]? {
         guard let raw = try directories().first(where: \.isRAW) else { return nil }
-        return raw[.defaultCropSize] ?? [raw.value(.width), raw.value(.height)]
+        if let crop = raw[.defaultCropSize], crop.count == 2 { return crop }
+        return [raw.value(.width), raw.value(.height)]
     }
 
     func directory(at offset: Int) throws -> Directory {

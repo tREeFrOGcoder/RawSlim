@@ -66,7 +66,7 @@ public enum Converter {
         }
     }
 
-    /// Edited or auto-cropped RAW photo: keep the picture the phone already rendered, byte for byte if its metadata is complete.
+    /// Edited or auto-cropped RAW photo: keep the picture the phone already rendered and only add what it does not say about the photo.
     public static func adopt(render: URL, dng: URL, into folder: URL, name: String, place: Place?) throws -> Conversion {
         let original = try PhotoFacts.read(dng), rendered = try PhotoFacts.read(render)
         // The crop changes the size, and an edited picture brings its own HDR map or none.
@@ -79,14 +79,8 @@ public enum Converter {
         else { throw Failure.unreadable }
         let url = folder.appendingPathComponent(name + (type.conforms(to: .jpeg) ? ".JPG" : type.conforms(to: .heic) ? ".HEIC" : ".\(type.preferredFilenameExtension ?? "img")"))
 
-        let needsPlace = place != nil && original.latitude == nil && rendered.latitude == nil
-        if expected.lost(in: rendered).isEmpty && !needsPlace {
-            try FileManager.default.copyItem(at: render, to: url)
-            return Conversion(url: url, source: .phoneRender, bytes: try size(of: url), facts: rendered)
-        }
-
         let tags = CGImageSourceCopyMetadataAtIndex(source, 0, nil).flatMap(CGImageMetadataCreateMutableCopy) ?? CGImageMetadataCreateMutable()
-        try complete(tags, from: dng, place: needsPlace ? place : nil)
+        try complete(tags, from: dng, place: original.latitude == nil && rendered.latitude == nil ? place : nil)
         return try write(type, to: url, as: .phoneRender, expecting: expected) { destination in
             // Copies the compressed picture as it is and only replaces the metadata. `tags` already holds the
             // render's own metadata; asking ImageIO to merge instead silently drops most of it for HEIC.
@@ -126,19 +120,23 @@ public enum Converter {
               let known = CGImageSourceCopyMetadataAtIndex(raw, 0, nil).flatMap(CGImageMetadataCopyTags) as? [CGImageMetadataTag]
         else { throw Failure.unreadable }
         let aboutTheFile = ["exif:PixelXDimension", "exif:PixelYDimension", "exif:ColorSpace", "exif:ComponentsConfiguration"]
-        let useful = ["tiff:Make", "tiff:Model", "xmp:CreateDate", "xmp:ModifyDate", "xmp:CreatorTool", "photoshop:DateCreated"]
+        let useful = ["tiff:Make", "tiff:Model", "xmp:CreateDate", "xmp:ModifyDate", "xmp:CreatorTool", "xmp:Label", "xmp:Rating", "photoshop:DateCreated",
+                      "dc:title", "dc:creator", "dc:rights", "dc:description", "dc:subject",
+                      "photoshop:Headline", "photoshop:Credit", "photoshop:Source", "photoshop:City", "photoshop:State", "photoshop:Country"]
+        let usefulGroups = ["exif", "exifEX", "aux", "lr", "Iptc4xmpCore", "Iptc4xmpExt", "xmpRights"]
         for tag in known {
-            guard let prefix = CGImageMetadataTagCopyPrefix(tag) as String?, let name = CGImageMetadataTagCopyName(tag) as String? else { continue }
+            guard let prefix = CGImageMetadataTagCopyPrefix(tag), let name = CGImageMetadataTagCopyName(tag), let namespace = CGImageMetadataTagCopyNamespace(tag) else { continue }
             let path = "\(prefix):\(name)"
-            guard useful.contains(path) || (["exif", "exifEX", "aux"].contains(prefix) && !aboutTheFile.contains(path)),
+            guard useful.contains(path) || (usefulGroups.contains(prefix as String) && !aboutTheFile.contains(path)),
                   CGImageMetadataCopyTagWithPath(tags, nil, path as CFString) == nil else { continue }
+            CGImageMetadataRegisterNamespaceForPrefix(tags, namespace, prefix, nil)   // without this, ImageIO drops tags from groups it does not know, such as Lightroom's
             CGImageMetadataSetTagWithPath(tags, nil, path as CFString, tag)
         }
         for (key, value) in try ExifOffsets.read(dng).properties where CGImageMetadataCopyTagMatchingImageProperty(tags, kCGImagePropertyExifDictionary, key) == nil {
             CGImageMetadataSetValueMatchingImageProperty(tags, kCGImagePropertyExifDictionary, key, value as CFTypeRef)
         }
-        if let place {
-            for (key, value) in gps(place) { CGImageMetadataSetValueMatchingImageProperty(tags, kCGImagePropertyGPSDictionary, key, value as CFTypeRef) }
+        for (key, value) in place.map(gps) ?? [:] {
+            CGImageMetadataSetValueMatchingImageProperty(tags, kCGImagePropertyGPSDictionary, key, value as CFTypeRef)
         }
     }
 

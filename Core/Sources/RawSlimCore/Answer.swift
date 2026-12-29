@@ -3,7 +3,7 @@ import os
 
 /// PhotoKit sometimes never calls back. Waiting forever would stall the whole run, so give up after a while.
 public enum Answer {
-    public struct TimedOut: Error {}
+    public struct TimedOut: Error { public init() {} }
 
     /// Calls `start` and returns the first answer it gives. Later answers are ignored; no answer in time throws `TimedOut`.
     public static func wait<Value: Sendable>(

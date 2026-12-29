@@ -47,6 +47,9 @@ struct PhotoStore: Sendable {
         return photos
     }
 
+    /// How many photos `scan` has to look at. Quick, unlike the scan itself.
+    func count() -> Int { Self.rawPhotos(Self.everything).count }
+
     /// Which of these photos are in the library right now. Recently Deleted does not count.
     func existing(_ ids: [String]) -> Set<String> {
         var found: Set<String> = []
@@ -57,7 +60,7 @@ struct PhotoStore: Sendable {
         return found
     }
 
-    /// Which originals someone touched after their copy was checked: a label, the date or place, an edit, another album.
+    /// Which originals someone touched after they were copied: a label, the date or place, an edit, another album.
     func changed(_ entries: [Journal.Entry]) -> Set<String> {
         let albumsByPhoto = albumsByPhoto(), entryByID = Dictionary(uniqueKeysWithValues: entries.map { ($0.originalID, $0) })
         var changed: Set<String> = []
@@ -66,11 +69,23 @@ struct PhotoStore: Sendable {
             PHAsset.fetchAssets(withLocalIdentifiers: ids, options: Self.everything).enumerateObjects { asset, _, _ in
                 guard let entry = entryByID[asset.localIdentifier], let copyID = entry.copyID else { return }
                 let isInSameAlbums = albumsByPhoto[entry.originalID, default: []].isSubset(of: albumsByPhoto[copyID, default: []])
-                // The entry's date is from just before the check, and the journal rounds it down: when in doubt, the original is kept.
-                if !isInSameAlbums || asset.modificationDate.map({ $0 > entry.date }) ?? true { changed.insert(entry.originalID) }
+                if !isInSameAlbums || Self.wasTouched(asset, since: entry) { changed.insert(entry.originalID) }
             }
         }
         return changed
+    }
+
+    /// When a photo was last changed, in seconds since 2001. Converting it does not move this.
+    func lastChange(of id: String) throws -> Double { Self.lastChange(of: try asset(id)) }
+    private static func lastChange(of asset: PHAsset) -> Double { asset.modificationDate?.timeIntervalSinceReferenceDate ?? 0 }
+
+    func wasTouched(since entry: Journal.Entry) throws -> Bool { Self.wasTouched(try asset(entry.originalID), since: entry) }
+
+    /// Compares for equality, because a change can come from another device whose clock is behind.
+    /// Version 1.0 only wrote down the time of the check, rounded down. When in doubt, the original counts as touched and is kept.
+    private static func wasTouched(_ original: PHAsset, since entry: Journal.Entry) -> Bool {
+        let now = lastChange(of: original)
+        return entry.originalModified.map { $0 != now } ?? (now > entry.date.timeIntervalSinceReferenceDate)
     }
 
     // MARK: - Converting
@@ -117,7 +132,7 @@ struct PhotoStore: Sendable {
             request.addResource(with: .photo, fileURL: conversion.url, options: options)
             request.isFavorite = facts.isFavorite
             request.isHidden = facts.isHidden
-            request.caption = facts.caption
+            request.caption = facts.caption ?? ""   // nil would let a caption through that is only in the file
             facts.keywords.forEach(request.addKeyword)
             if let rating = PHAsset.Rating(rawValue: facts.rating) { request.rating = rating }
             guard let placeholder = request.placeholderForCreatedAsset else { return }
@@ -133,19 +148,22 @@ struct PhotoStore: Sendable {
         return id
     }
 
-    /// Compares a copy with its original inside the library, repairs time and place if needed, and returns what is still wrong.
-    func check(_ photo: RAWPhoto, copyID: String) async throws -> [String] {
+    /// Compares a copy with its original inside the library and returns what is different. `repairs`: corrects first what the file got wrong.
+    func check(_ photo: RAWPhoto, copyID: String, repairs: Bool = true) async throws -> [String] {
         let original = try asset(photo.id), copy = try asset(copyID)
-        let expected = facts(of: original, albums: albums(containing: original))
-        var lost = expected.lost(in: facts(of: copy, albums: albums(containing: copy)))
-        let wrongDate = lost.contains("date"), wrongPlace = lost.contains("place"), wrongZone = lost.contains("time zone")
-        if wrongDate || wrongPlace || wrongZone {
-            // The library can know better than the file: times and places corrected by hand or by the system.
+        let expected = facts(of: original, albums: albums(containing: original)), found = facts(of: copy, albums: albums(containing: copy))
+        var lost = expected.lost(in: found)
+        let wrong = Set(lost)
+        if repairs, !wrong.isDisjoint(with: ["date", "time zone", "place", "caption", "keywords"]) {
+            // The library can know better than the file: what was corrected or taken off by hand, or corrected by the system.
             try await change {
                 let request = PHAssetChangeRequest(for: copy)
-                if wrongDate { request.creationDate = original.creationDate }
-                if wrongPlace { request.location = original.location }
-                if wrongDate || wrongZone { request.timeZone = original.extendedMetadata.timeZone }
+                if wrong.contains("date") { request.creationDate = original.creationDate }
+                if !wrong.isDisjoint(with: ["date", "time zone"]) { request.timeZone = original.extendedMetadata.timeZone }
+                if wrong.contains("place") { request.location = original.location }
+                if wrong.contains("caption") { request.caption = expected.caption ?? "" }
+                found.keywords.subtracting(expected.keywords).forEach(request.removeKeyword)
+                expected.keywords.subtracting(found.keywords).forEach(request.addKeyword)
             }
             let repaired = try asset(copyID)
             lost = expected.lost(in: facts(of: repaired, albums: albums(containing: repaired)))
@@ -155,8 +173,10 @@ struct PhotoStore: Sendable {
     }
 
     private func isSamePicture(_ copy: PHAsset, as original: PHAsset) async throws -> Bool {
-        let shown = try await picture(of: copy)
-        if ImageCompare.isSame(shown, try await picture(of: original)) { return true }
+        let shown = try await picture(of: copy), expected = try await picture(of: original)
+        // A camera set to black and white leaves a grey picture next to RAW data in colour. If Photos shows the colour, the copy would lose it.
+        if ImageCompare.hasLostColour(shown, from: expected) { return false }
+        if ImageCompare.isSame(shown, expected) { return true }
         // An untouched photo's copy has the camera's colours. The phone may show the RAW engine's, which are far off in dim light.
         guard let camera = try await cameraPicture(of: original) else { return false }
         return ImageCompare.isSame(shown, camera, within: 4)
@@ -286,15 +306,21 @@ struct PhotoStore: Sendable {
         return album.map { PHAsset.fetchAssets(in: $0, options: options) } ?? PHAsset.fetchAssets(with: .image, options: options)
     }
 
-    /// The DNG of a photo that consists of nothing else. A second picture, a movie or sound would be lost with the original.
+    /// The DNG of a photo that has nothing else to see or hear. A second picture, a movie or sound would be lost with the original.
     private static func onlyDNG(in resources: [PHAssetResource]) -> PHAssetResource? {
-        guard isJustAPicture(resources.map(\.type)) else { return nil }
+        guard isJustAPicture(resources.map { ($0.type, $0.contentType) }) else { return nil }
         return resources.first { $0.type == .photo && $0.contentType.conforms(to: .dng) }
     }
 
-    static func isJustAPicture(_ types: [PHAssetResourceType]) -> Bool {
-        let more: Set<PHAssetResourceType> = [.alternatePhoto, .video, .audio, .pairedVideo, .fullSizeVideo, .fullSizePairedVideo, .adjustmentBaseVideo, .adjustmentBasePairedVideo]
-        return more.isDisjoint(with: types)
+    static func isJustAPicture(_ parts: [(type: PHAssetResourceType, content: UTType)]) -> Bool {
+        parts.allSatisfy { part in
+            switch part.type {
+            case .photo, .fullSizePhoto, .adjustmentData, .adjustmentBasePhoto: true
+            case .alternatePhoto, .video, .audio, .pairedVideo, .fullSizeVideo, .fullSizePairedVideo, .adjustmentBaseVideo, .adjustmentBasePairedVideo: false
+            // Later versions of iOS can add kinds, and some notes about edits have no public name.
+            default: !part.content.conforms(to: .image) && !part.content.conforms(to: .audiovisualContent)
+            }
+        }
     }
 
     private func export(_ resource: PHAssetResource, to url: URL) async throws {

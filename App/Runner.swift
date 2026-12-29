@@ -9,7 +9,7 @@ import UIKit
 @MainActor @Observable
 final class Runner {
     enum Phase { case needsAccess, scanning, ready, converting, deleting }
-    enum Notice { case lowSpace, trialReady, deleted(Int), failed(String) }
+    enum Notice: Equatable { case lowSpace, trialReady(Int, of: Int), deleted(Int), failed(String) }
 
     static let trialAlbum = "RawSlim Trial"
 
@@ -23,15 +23,24 @@ final class Runner {
     private(set) var notice: Notice?
 
     private var library: Set<String> = []
+    private var isOpening = false
     private var job: Task<Void, Never>?
     private let store = PhotoStore(workFolder: URL.temporaryDirectory.appending(path: "work"))
     private let journal: Journal
+    private let minimumFreeSpace: Int64
 
     /// The journal lives in `folder`; in Documents it can be read from a Mac.
-    init(folder: URL = .documentsDirectory) { journal = Journal(url: folder.appending(path: "journal.jsonl")) }
+    init(folder: URL = .documentsDirectory, minimumFreeSpace: Int64 = 1_500_000_000) {
+        journal = Journal(url: folder.appending(path: "journal.jsonl"))
+        self.minimumFreeSpace = minimumFreeSpace
+    }
 
-    /// Photos that still need work.
-    var waiting: [RAWPhoto] { photos.filter { nextStep(for: $0) != .nothing } }
+    /// Photos that still need work. The ones the app stopped at come last.
+    var waiting: [RAWPhoto] {
+        let open = photos.filter { nextStep(for: $0) != .nothing }
+        return open.filter { !Choices.stoppedTheApp(entries[$0.id]) } + open.filter { Choices.stoppedTheApp(entries[$0.id]) }
+    }
+    var converted: [Journal.Entry] { Choices.converted(entries, inLibrary: library) }
     var deletable: [Journal.Entry] { Choices.deletable(entries, inLibrary: library) }
     var failures: [Journal.Entry] { Choices.failures(entries, inLibrary: library) }
     var badCopies: [Journal.Entry] { Choices.badCopies(entries, inLibrary: library) }
@@ -39,9 +48,13 @@ final class Runner {
     var foundHiddenPhotos: Bool { photos.contains { $0.facts.isHidden } }
 
     func open() async {
-        guard phase != .converting, phase != .deleting else { return }   // the system may bring the window back during a run
+        guard phase != .converting, phase != .deleting, !isOpening else { return }   // the system may bring the window back during a run
+        isOpening = true
+        defer { isOpening = false }
         try? FileManager.default.removeItem(at: store.workFolder)   // left over from a crash
-        guard await PHPhotoLibrary.requestAuthorization(for: .readWrite) == .authorized else { phase = .needsAccess; return }
+        let access = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+        guard phase != .converting, phase != .deleting else { return }   // someone was quicker and started a run
+        guard access == .authorized else { phase = .needsAccess; return }
         phase = .scanning
         UIApplication.shared.isIdleTimerDisabled = true   // iOS pauses the app when the screen locks
         defer { UIApplication.shared.isIdleTimerDisabled = false }
@@ -59,12 +72,30 @@ final class Runner {
         phase = .ready
     }
 
+    /// The library can change while the app is in the background. Looking at every photo takes a while in a large one,
+    /// so that only happens if there are more or fewer RAW photos than before.
+    func lookAgain() async {
+        guard phase == .ready || phase == .needsAccess else { return }
+        let store = store, count = await Task.detached { store.count() }.value
+        if phase == .needsAccess || count != scanTotal { await open() } else { await refreshLibrary() }
+    }
+
     func startTrial() {
         let candidates = waiting
         start(Choices.trial(count: 20, traits: candidates.map(\.traits)).map { candidates[$0] }, isTrial: true)
     }
 
     func startAll() { start(waiting, isTrial: false) }
+
+    /// Another chance for photos that are left alone because the app ended twice while it was working on them. Something else may have ended it.
+    func tryAgain() {
+        guard phase == .ready else { return }
+        for var entry in failures where entry.reason == .stoppedTheApp {
+            (entry.state, entry.reason) = (.started, nil)
+            entries[entry.originalID] = entry
+        }
+        start(waiting.filter { Choices.stoppedTheApp(entries[$0.id]) }, isTrial: false)
+    }
 
     func pause() { job?.cancel() }
 
@@ -101,13 +132,20 @@ final class Runner {
         UIApplication.shared.isIdleTimerDisabled = true
         job = Task {
             await convert(queue)
-            if isTrial, !Task.isCancelled {
-                let pairs = queue.flatMap { [$0.id, entries[$0.id]?.copyID].compactMap(\.self) }
-                do { try await store.fillAlbum(Self.trialAlbum, with: pairs); notice = .trialReady } catch { notice = .failed(error.localizedDescription) }
-            }
+            await refreshLibrary()
+            if isTrial, !Task.isCancelled { await showTrial(of: queue) }
             UIApplication.shared.isIdleTimerDisabled = false
             phase = .ready
         }
+    }
+
+    /// Puts originals and copies side by side in an album.
+    private func showTrial(of queue: [RAWPhoto]) async {
+        let good = Set(deletable.map(\.originalID)), pairs = queue.filter { good.contains($0.id) }.flatMap { [$0.id, entries[$0.id]?.copyID].compactMap(\.self) }
+        do {
+            if !pairs.isEmpty { try await store.fillAlbum(Self.trialAlbum, with: pairs) }
+            if notice == nil { notice = .trialReady(pairs.count / 2, of: queue.count) }
+        } catch { notice = .failed(error.localizedDescription) }
     }
 
     /// Three photos at a time. Pausing lets the ones in progress finish.
@@ -115,8 +153,9 @@ final class Runner {
         await withTaskGroup(of: Journal.Entry.self) { group in
             var rest = queue[...], running = 0
             while true {
-                while running < 3, !Task.isCancelled, let photo = rest.popFirst() {
+                while let photo = rest.first, running < (Choices.stoppedTheApp(entries[photo.id]) ? 1 : 3), !Task.isCancelled {
                     guard hasSpace else { notice = .lowSpace; rest = []; break }
+                    rest.removeFirst()
                     let previous = entries[photo.id], step = nextStep(for: photo)
                     group.addTask { [store, journal] in await Self.process(photo, step: step, previous: previous, store: store, journal: journal) }
                     running += 1
@@ -125,7 +164,7 @@ final class Runner {
                 running -= 1
                 queueDone += 1
                 entries[entry.originalID] = entry
-                if let copyID = entry.copyID { library.insert(copyID) }
+                if entry.state == .verified, let copyID = entry.copyID { library.insert(copyID) }
             }
         }
     }
@@ -135,26 +174,41 @@ final class Runner {
         let latest = OSAllocatedUnfairLock(initialState: previous ?? Journal.Entry(
             originalID: photo.id, copyID: nil, filename: photo.filename, state: .failed, source: nil,
             originalBytes: photo.bytes, copyBytes: 0, problems: [], date: .now))
-        @Sendable func record(_ state: Journal.State, _ problems: [String] = [], _ reason: Journal.Reason? = nil, at date: Date = .now) -> Journal.Entry {
-            let entry = latest.withLock { $0.state = state; $0.problems = problems; $0.reason = reason; $0.date = date; return $0 }
+        @Sendable func record(_ state: Journal.State, _ problems: [String] = [], _ reason: Journal.Reason? = nil) -> Journal.Entry {
+            let entry = latest.withLock { $0.state = state; $0.problems = problems; $0.reason = reason; $0.date = .now; return $0 }
             try? journal.append(entry)
             return entry
         }
         do {
-            let copyID: String
-            if case .check(let known) = step { copyID = known } else {
-                latest.withLock { $0.copyID = nil }
-                copyID = try await store.makeCopy(of: photo) { id, conversion in
+            let lastChange = try store.lastChange(of: photo.id)   // before anything is read, so that no later change can go unnoticed
+            let known: String? = if case .check(let copyID) = step { copyID } else { nil }
+            if known != nil, let previous, try store.wasTouched(since: previous) { return record(.failed, ["changed since"], .changed) }
+            latest.withLock { $0.copyID = known; $0.originalModified = lastChange }
+            // If the app ends before this photo is done, the journal tells the next run which one it was. The second time it counts as failed from the start.
+            _ = Choices.stoppedTheApp(previous) ? record(.failed, ["stopped the app twice"], .stoppedTheApp) : record(known == nil ? .started : .created)
+            let copyID = if let known { known } else {
+                try await store.makeCopy(of: photo) { id, conversion in
                     latest.withLock { $0.copyID = id; $0.source = conversion.source.rawValue; $0.copyBytes = conversion.bytes }
                     _ = record(.created)
                 }
             }
-            let beforeCheck = Date.now   // changes from here on are not covered by it
-            let problems = try await store.check(photo, copyID: copyID)
-            return problems.isEmpty ? record(.verified, at: beforeCheck) : record(.failed, problems, .unlike, at: beforeCheck)
+            // On a copy from an earlier run, a difference can be what someone wrote there since.
+            let problems = try await store.check(photo, copyID: copyID, repairs: known == nil)
+            if try store.lastChange(of: photo.id) != lastChange { return record(.failed, ["changed since"], .changed) }
+            return problems.isEmpty ? record(.verified) : record(.failed, problems, .unlike)
         } catch {
-            return record(.failed, ["\(error)"], PhotoStore.reason(for: error))
+            let end = Self.entry(latest.withLock { $0 }, after: error)
+            return record(end.state, end.problems, end.reason)
         }
+    }
+
+    /// What to write down when something went wrong.
+    nonisolated static func entry(_ entry: Journal.Entry, after error: any Error) -> Journal.Entry {
+        var entry = entry
+        // No answer in time says nothing about a copy: iOS may just have paused the app. The next run looks at it again.
+        entry.state = error is Answer.TimedOut && entry.copyID != nil ? .created : .failed
+        (entry.problems, entry.reason) = (["\(error)"], PhotoStore.reason(for: error))
+        return entry
     }
 
     private func remove(becoming state: Journal.State, _ choose: @escaping (Runner) -> [Journal.Entry], ids: @escaping (Journal.Entry) -> String) {
@@ -170,11 +224,14 @@ final class Runner {
                     if batch.isEmpty { break }
                     try await store.delete(batch.map(ids))
                     for var entry in batch {
-                        (entry.state, entry.date) = (state, .now)
+                        (entry.state, entry.reason, entry.problems, entry.date) = (state, nil, [], .now)
                         entries[entry.originalID] = entry
                         try journal.append(entry)
                     }
-                    if state == .deleted { photos.removeAll { entries[$0.id]?.state == .deleted } }
+                    if state == .deleted {
+                        photos.removeAll { entries[$0.id]?.state == .deleted }
+                        scanTotal -= batch.count   // so that coming back to the app does not look like a change
+                    }
                     removed += batch.count
                 }
             } catch let error as PHPhotosError where error.code == .userCancelled {
@@ -193,6 +250,6 @@ final class Runner {
 
     private var hasSpace: Bool {
         let free = try? URL.documentsDirectory.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity
-        return (free ?? 0) > 1_500_000_000
+        return Int64(free ?? 0) > minimumFreeSpace
     }
 }

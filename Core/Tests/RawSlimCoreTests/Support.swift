@@ -103,7 +103,8 @@ struct FakeDNG {
             if withChildren && !offsets.isEmpty { body += entry(0x8769, long: exifAt) }
             guard !d.crop.isEmpty else { return body + put(0, 4) }
             let table = out.count + directorySize(7)
-            return body + put(0xC620, 2) + put(5, 2) + put(2, 4) + put(table, 4) + put(0, 4) + d.crop.map { put($0 * 10, 4) + put(10, 4) }.reduce(Data(), +)
+            let fractions = d.crop.map { put($0 * 10, 4) + put(10, 4) }.reduce(Data(), +)
+            return body + put(0xC620, 2) + put(5, 2) + put(d.crop.count, 4) + put(table, 4) + put(0, 4) + fractions + Data(count: 16 - fractions.count)
         }
         out += directory(main, payloadAt: payloadOffsets[0], withChildren: true)
         for (i, child) in children.enumerated() { out += directory(child, payloadAt: payloadOffsets[i + 1], withChildren: false) }

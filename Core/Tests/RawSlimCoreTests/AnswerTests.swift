@@ -11,10 +11,9 @@ import Testing
         await #expect(throws: Refused.self) { let _: Int = try await Answer.wait(seconds: 5) { done in done(.failure(Refused())) } }
     }
 
+    /// Other tests keep every core busy, so the time limit only rules out waiting forever.
     @Test(.timeLimit(.minutes(1))) func givesUpWhenNobodyCallsBack() async {
-        let started = Date()
         await #expect(throws: Answer.TimedOut.self) { let _: Int = try await Answer.wait(seconds: 0.2) { _ in } }
-        #expect(Date().timeIntervalSince(started) < 30)   // other tests keep every core busy, so only rule out waiting forever
     }
 
     @Test func aLateOrSecondAnswerIsIgnored() async throws {

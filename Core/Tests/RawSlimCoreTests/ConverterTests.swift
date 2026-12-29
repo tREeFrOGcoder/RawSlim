@@ -84,7 +84,8 @@ import UniformTypeIdentifiers
     }
 
     /// The RAW engine needs a thread of Swift's pool. Photos waiting for their turn must not take all of them.
-    @Test(.timeLimit(.minutes(1))) func morePhotosThanThreadsStillFinish() async throws {
+    /// The time limit only rules out waiting forever: a simulated iPhone develops RAW photos slowly, and other tests do so as well.
+    @Test(.timeLimit(.minutes(5))) func morePhotosThanThreadsStillFinish() async throws {
         let rendered = try Samples.all.filter { try EmbeddedPreview.largest(in: $0)?.width != PhotoFacts.read($0).pixelWidth }
         let dng = try #require(rendered.min { try PhotoFacts.read($0).pixelWidth < PhotoFacts.read($1).pixelWidth }, "need a sample with a small preview")
         let count = 2 * ProcessInfo.processInfo.activeProcessorCount, folder = folder.url
@@ -112,13 +113,14 @@ import UniformTypeIdentifiers
         #expect(folder.contents == ["broken.dng"])
     }
 
-    @Test func aCompleteRenderIsCopiedByteForByte() async throws {
+    @Test func aCompleteRenderKeepsItsPictureAndEverythingItSays() async throws {
         let dng = Samples.all[0], render = folder.file("FullSizeRender.jpg")
         let ready = try await Converter.convert(dng: dng, into: folder.url, name: "ready", place: nil)
         try FileManager.default.moveItem(at: ready.url, to: render)
         let result = try Converter.adopt(render: render, dng: dng, into: folder.url, name: "IMG_0003", place: nil)
         #expect(result.source == .phoneRender && result.url.lastPathComponent == "IMG_0003.JPG")
-        #expect(try Data(contentsOf: result.url) == Data(contentsOf: render))
+        #expect(try Self.pixels(render) == Self.pixels(result.url) && PhotoFacts.read(render).lost(in: result.facts) == [])
+        for block in Self.blocks { #expect(Self.changed(from: render, to: result.url, block) == [], "\(block)") }
     }
 
     @Test func aRenderWithoutMetadataGetsItBackWithoutTouchingThePixels() throws {

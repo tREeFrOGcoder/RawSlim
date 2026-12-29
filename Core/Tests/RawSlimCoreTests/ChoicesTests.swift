@@ -22,7 +22,34 @@ import Testing
     }
 
     func entry(_ id: String, _ state: Journal.State, copy: String? = "copy") -> Journal.Entry {
-        .init(originalID: id, copyID: copy, filename: "", state: state, source: nil, originalBytes: 0, copyBytes: 0, problems: [], date: Date(timeIntervalSince1970: 0))
+        var entry = Journal.Entry(originalID: id, copyID: copy, filename: "", state: state, source: nil, originalBytes: 0, copyBytes: 0, problems: [], date: Date(timeIntervalSince1970: 0))
+        entry.originalModified = 0
+        return entry
+    }
+
+    /// Nobody would hear of a photo again that is not waiting, not converted and not among the ones that failed.
+    @Test func noPhotoDropsOutOfEveryList() {
+        for state in Journal.State.allCases {
+            for reason in [nil] + Journal.Reason.allCases {
+                for copy in [nil, "copy", "gone"] {
+                    for (modified, isRendered) in [(0.0, false), (0, true), (nil, false)] {
+                        var entry = entry("1", state, copy: copy)
+                        (entry.reason, entry.originalModified) = (reason, modified)
+                        let entries = ["1": entry], library: Set = ["1", "copy"]
+                        #expect(Choices.nextStep(after: entry, inLibrary: library, isRendered: isRendered) != .nothing
+                                || !Choices.converted(entries, inLibrary: library).isEmpty || !Choices.failures(entries, inLibrary: library).isEmpty, "\(entry)")
+                    }
+                }
+            }
+        }
+    }
+
+    /// The rules of version 1.0 missed some things, such as a missing piece of the picture. Its entries do not say when the original was last changed.
+    @Test func whatVersionOneCheckedIsCheckedAgainBeforeAnythingIsDeleted() {
+        var old = entry("1", .verified)
+        old.originalModified = nil
+        #expect(Choices.deletable(["1": old], inLibrary: ["1", "copy"]).isEmpty)
+        #expect(Choices.nextStep(after: old, inLibrary: ["1", "copy"]) == .check(copyID: "copy") && Choices.nextStep(after: old, inLibrary: ["1"]) == .convert)
     }
 
     @Test func onlyCheckedPhotosMayBeDeleted() {
@@ -65,6 +92,26 @@ import Testing
         small.reason = .smallPicture
         #expect(Choices.nextStep(after: small, inLibrary: ["1"]) == .nothing)
         #expect(Choices.nextStep(after: small, inLibrary: ["1"], isRendered: true) == .convert)
+    }
+
+    /// One photo can bring the whole app down. It gets one more try and must not hold up the others after that.
+    @Test func aPhotoThatStoppedTheAppTwiceIsLeftAlone() {
+        #expect(Choices.nextStep(after: entry("1", .started, copy: nil), inLibrary: ["1"]) == .convert)
+        #expect(Choices.stoppedTheApp(entry("1", .started, copy: nil)) && Choices.stoppedTheApp(entry("1", .created)), "it can also end while it checks the copy")
+        #expect(!Choices.stoppedTheApp(nil) && !Choices.stoppedTheApp(entry("1", .verified)) && !Choices.stoppedTheApp(entry("1", .failed)))
+        var unanswered = entry("1", .created)
+        unanswered.reason = .other
+        #expect(!Choices.stoppedTheApp(unanswered), "iOS did not answer in time, but the app went on")
+        var twice = entry("1", .failed, copy: nil)
+        twice.reason = .stoppedTheApp
+        #expect(Choices.nextStep(after: twice, inLibrary: ["1"]) == .nothing && Choices.nextStep(after: twice, inLibrary: ["1"], isRendered: true) == .nothing)
+        twice.state = .undone
+        #expect(Choices.nextStep(after: twice, inLibrary: ["1"]) == .convert, "someone removed its copy to have it made again")
+    }
+
+    @Test func onlyCopiesThatAreStillThereCountAsConverted() {
+        let entries = ["1": entry("1", .verified, copy: "a"), "2": entry("2", .deleted, copy: "b"), "3": entry("3", .verified, copy: "gone"), "4": entry("4", .failed, copy: "c")]
+        #expect(Set(Choices.converted(entries, inLibrary: ["1", "a", "b", "3", "4", "c"]).map(\.originalID)) == ["1", "2"])
     }
 
     /// Someone may have deleted an original by hand and kept its copy, although that one failed the check.

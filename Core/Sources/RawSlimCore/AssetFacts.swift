@@ -18,7 +18,8 @@ public struct AssetFacts: Codable, Equatable, Sendable {
 
     public init() {}
 
-    /// What `copy` lost or changed, in words the app shows. Extra albums and keywords are fine.
+    /// What `copy` lost or changed, in words the app shows. What someone took off in Photos can still be in the RAW file and must not come back.
+    /// Extra albums are fine, and so is a time zone the library did not know.
     public func lost(in copy: AssetFacts) -> [String] {
         var names: [String] = []
         if let date = creationDate, copy.creationDate.map({ abs($0.timeIntervalSince(date)) > 0.01 }) ?? true { names.append("date") }
@@ -27,13 +28,13 @@ public struct AssetFacts: Codable, Equatable, Sendable {
             // 0.00001 degrees is about one metre
             if let otherLatitude = copy.latitude, let otherLongitude = copy.longitude,
                abs(latitude - otherLatitude) <= 1e-5, abs(longitude - otherLongitude) <= 1e-5 {} else { names.append("place") }
-        }
+        } else if copy.latitude != nil || copy.longitude != nil { names.append("place") }
         if isFavorite != copy.isFavorite { names.append("favorite") }
         if isHidden != copy.isHidden { names.append("hidden") }
         if !albums.isSubset(of: copy.albums) { names.append("albums") }
         if [pixelWidth, pixelHeight] != [copy.pixelWidth, copy.pixelHeight] { names.append("size") }
         if (caption ?? "") != (copy.caption ?? "") { names.append("caption") }
-        if !keywords.isSubset(of: copy.keywords) { names.append("keywords") }
+        if keywords != copy.keywords { names.append("keywords") }
         if rating != copy.rating { names.append("rating") }
         return names
     }

@@ -2,8 +2,9 @@ import Foundation
 
 /// Append-only progress log, one JSON object per line. The last line about a photo wins.
 public final class Journal: Sendable {
-    /// `created`: the copy is in the library but not checked yet. `undone`: the copy was removed again.
-    public enum State: String, Codable, Sendable { case created, verified, failed, deleted, undone }
+    /// `started`: the app is working on the photo, or ended while it was. `created`: the copy is in the library but not checked yet, for the same causes;
+    /// with a `reason`, something else went wrong and the app went on. `undone`: the copy was removed again.
+    public enum State: String, Codable, CaseIterable, Sendable { case started, created, verified, failed, deleted, undone }
 
     /// Why a photo is `failed`, as far as it changes what a person can do about it.
     public enum Reason: String, Codable, CaseIterable, Sendable {
@@ -15,6 +16,8 @@ public final class Journal: Sendable {
         case changed
         /// The copy differs from its original; `problems` says in what.
         case unlike
+        /// The app ended twice while working on it.
+        case stoppedTheApp
         case other
     }
 
@@ -29,6 +32,8 @@ public final class Journal: Sendable {
         public var problems: [String]
         public var reason: Reason?
         public var date: Date
+        /// When the original was last changed before it was copied, in seconds since 2001. Exact, unlike `date`, which the file keeps in whole seconds.
+        public var originalModified: Double?
 
         public init(originalID: String, copyID: String?, filename: String, state: State, source: String?,
                     originalBytes: Int64, copyBytes: Int64, problems: [String], date: Date) {

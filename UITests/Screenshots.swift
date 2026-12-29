@@ -1,8 +1,8 @@
 import XCTest
 
-/// Not tests: they take the pictures for the App Store and go through the app for the reviewer's video. Only run when RAWSLIM_SCREENSHOTS is set.
-final class StorePictures: XCTestCase {
-    /// Deletes the RAW photos in the simulator. Record it with `xcrun simctl io <simulator> recordVideo review.mp4`.
+/// Not tests: they take the pictures for the README and go through the whole app for a video. Only run when RAWSLIM_SCREENSHOTS is set.
+final class Screenshots: XCTestCase {
+    /// Deletes the RAW photos in the simulator. Record it with `xcrun simctl io <simulator> recordVideo flow.mp4`.
     @MainActor func testShowTheWholeFlow() throws {
         try XCTSkipIf(ProcessInfo.processInfo.environment["RAWSLIM_SCREENSHOTS"] == nil, "RAWSLIM_SCREENSHOTS is not set")
         if let journal = try AppFiles.journal() { try FileManager.default.removeItem(at: journal) }   // start over

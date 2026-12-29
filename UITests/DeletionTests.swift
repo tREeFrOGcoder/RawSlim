@@ -9,7 +9,8 @@ final class DeletionTests: XCTestCase {
         app.launch()
         let button = { (start: String) in app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", start)).firstMatch }
         let convert = button("Convert all"), delete = button("Delete"), remove = button("Remove")
-        let photos = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'RAW photos'")).firstMatch
+        let row = { (start: String) in app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", start)).firstMatch }
+        let photos = row("RAW photos"), copies = row("Converted and checked")   // counts only copies that are in the library
         XCTAssert(convert.waitForExistence(timeout: 60))
         XCTAssert(app.descendants(matching: .any)["Privacy Policy"].firstMatch.exists || { app.swipeUp(); return app.descendants(matching: .any)["Privacy Policy"].firstMatch.exists }())
         app.swipeDown()
@@ -40,6 +41,8 @@ final class DeletionTests: XCTestCase {
         XCTAssertEqual(delete.label, checked)
         picture("4 made again")
 
+        let made = copies.label
+        XCTAssertFalse(made.hasPrefix("Converted and checked, 0"))
         delete.tap()
         let yes = app.buttons["Yes, delete the originals"].firstMatch
         XCTAssert(yes.waitForExistence(timeout: 10))
@@ -50,6 +53,7 @@ final class DeletionTests: XCTestCase {
         XCTAssertEqual([convert.label, delete.label], ["Convert all photos", "Delete checked originals"])
         XCTAssertFalse(convert.isEnabled || delete.isEnabled)
         XCTAssert(app.staticTexts["RAW photos, 0 · 0 bytes"].exists, "no RAW photos are left")
+        XCTAssertEqual(copies.label, made, "every copy is still there")
         picture("6 deleted")
     }
 

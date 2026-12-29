@@ -4,6 +4,7 @@ import RawSlimCore
 import Synchronization
 import Testing
 import UIKit
+import UniformTypeIdentifiers
 @testable import RawSlim
 
 @Suite(.serialized, .enabled(if: Library.samples.count >= 3, "needs three DNGs in RAWSLIM_SAMPLES")) @MainActor
@@ -46,6 +47,25 @@ struct LibraryTests {
         #expect(result.extendedMetadata.timeZone?.secondsFromGMT(for: result.creationDate!) == 9 * 3600)
         let stem = (photo.filename as NSString).deletingPathExtension
         #expect(["\(stem).JPG", "\(stem).HEIC"].contains(Library.filename(copy)))
+    }
+
+    /// The RAW file still says where it was taken after someone removed the place in Photos, for example because it was at home.
+    @Test func aPlaceThatWasRemovedStaysRemoved() async throws {
+        let dng = try #require(Library.samples.first { (try? PhotoFacts.read($0).latitude) ?? nil != nil }), id = try await Library.add(dng)
+        #expect(Library.asset(id)?.location != nil)
+        try await Library.change(id) { $0.location = nil }
+        let photo = try #require(scanned(id)), copy = try await store.makeCopy(of: photo) { _, _ in }
+        let problems = try await store.check(photo, copyID: copy)
+        #expect(problems == [] && Library.asset(id)?.location == nil && Library.asset(copy) != nil && Library.asset(copy)?.location == nil)
+    }
+
+    @Test func wordsThatWereRemovedStayRemoved() async throws {
+        let id = try await Library.add(try Library.dngWithWords(in: folder)), before = try #require(Library.asset(id)).extendedMetadata
+        #expect(before.caption == "Simon Harhues" && before.keywords == ["Simon Harhues"] && Library.asset(id)?.rating == .four)
+        try await Library.change(id) { $0.caption = ""; $0.removeKeyword("Simon Harhues"); $0.addKeyword("sea"); $0.rating = .unset }
+        let photo = try #require(scanned(id)), copy = try await store.makeCopy(of: photo) { _, _ in }
+        let problems = try await store.check(photo, copyID: copy), after = try #require(Library.asset(copy)).extendedMetadata
+        #expect(problems == [] && (after.caption ?? "") == "" && after.keywords == ["sea"] && Library.asset(copy)?.rating == .unset)
     }
 
     /// Nobody corrected this one: time, time zone and place have to come out of the new file by themselves.
@@ -133,9 +153,13 @@ struct LibraryTests {
 
     /// Looking only through the album of RAW photos is much faster, but it has to find the same ones.
     /// The simulator cannot make a RAW Live Photo, so this looks at the rule alone.
-    @Test func nothingThatHasMoreThanAPictureIsTouched() {
-        #expect(PhotoStore.isJustAPicture([.photo]) && PhotoStore.isJustAPicture([.photo, .fullSizePhoto, .adjustmentData, .adjustmentBasePhoto]))
-        #expect(!PhotoStore.isJustAPicture([.photo, .alternatePhoto]) && !PhotoStore.isJustAPicture([.photo, .pairedVideo]) && !PhotoStore.isJustAPicture([.photo, .audio]))
+    @Test func nothingThatHasMoreThanAPictureIsTouched() throws {
+        func isAlone(_ more: (PHAssetResourceType, UTType)...) -> Bool { PhotoStore.isJustAPicture([(.photo, .dng)] + more) }
+        #expect(isAlone() && isAlone((.fullSizePhoto, .heic), (.adjustmentData, .propertyList), (.adjustmentBasePhoto, .jpeg)))
+        #expect(!isAlone((.alternatePhoto, .jpeg)) && !isAlone((.pairedVideo, .quickTimeMovie)) && !isAlone((.audio, .wav)) && !isAlone((.audio, .data)))
+        // Later versions of iOS can add kinds that this app does not know. Notes about an edit are fine, anything to see or hear is not.
+        let new = try #require(PHAssetResourceType(rawValue: 99))
+        #expect(isAlone((new, .data)) && !isAlone((new, .heic)) && !isAlone((new, .mpeg4Movie)) && !isAlone((new, .mpeg4Audio)))
     }
 
     @Test func theScanMissesNothing() async throws {
@@ -210,6 +234,142 @@ struct LibraryTests {
         #expect(remembered[ids[0]]?.reason == .changed && remembered[ids[4]]?.reason == nil)
     }
 
+    /// Everything the app wrote down, oldest first.
+    func record() throws -> [Journal.Entry] {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try Data(contentsOf: folder.appending(path: "journal.jsonl")).split(separator: UInt8(ascii: "\n")).map { try decoder.decode(Journal.Entry.self, from: Data($0)) }
+    }
+
+    /// The app can end between making a copy and checking it. What someone does to the original until the next run is not in the copy.
+    @Test func aSmallEditBeforeTheCheckIsNoticed() async throws {
+        let id = try await Library.add(Library.samples[0]), runner = Runner(folder: folder)
+        await runner.open()
+        runner.startAll()
+        try await finish(runner)
+        #expect(runner.deletable.contains { $0.originalID == id })
+        // back to the moment when the copy had just been made
+        let url = folder.appending(path: "journal.jsonl"), kept = try record().filter { $0.originalID != id || $0.state != .verified }
+        #expect(kept.last { $0.originalID == id }?.state == .created)
+        try FileManager.default.removeItem(at: url)
+        for entry in kept { try Journal(url: url).append(entry) }
+        try await Library.paintABar(id)
+
+        let later = Runner(folder: folder)
+        await later.open()
+        later.startAll()
+        try await finish(later)
+        #expect(later.entries[id]?.state == .failed && later.entries[id]?.reason == .changed)
+        #expect(!later.deletable.contains { $0.originalID == id } && later.badCopies.contains { $0.originalID == id })
+    }
+
+    /// Version 1.0 did not write down which version of the original it had copied, only when.
+    @Test func recordsOfTheFirstVersionStillTellWhetherAPhotoWasTouched() async throws {
+        let id = try await Library.add(Library.samples[0]), changed = try #require(Library.asset(id)?.modificationDate)
+        func wasTouched(_ date: Date, _ exact: Double? = nil) throws -> Bool {
+            var entry = Journal.Entry(originalID: id, copyID: "", filename: "", state: .created, source: nil, originalBytes: 0, copyBytes: 0, problems: [], date: date)
+            entry.originalModified = exact
+            return try store.wasTouched(since: entry)
+        }
+        #expect(try !wasTouched(changed + 1) && wasTouched(changed - 1))
+        let exact = changed.timeIntervalSinceReferenceDate
+        #expect(try !wasTouched(changed - 1, exact) && wasTouched(changed + 1, exact - 0.001) && wasTouched(changed + 1, exact + 3600), "another device's clock can be ahead")
+    }
+
+    /// Version 1.0 let a place that someone had removed come back with the copy.
+    @Test func copiesThatVersionOneCheckedAreCheckedAgain() async throws {
+        let good = try await Library.add(Library.samples[0]), bad = try await Library.add(Library.samples[0]), first = Runner(folder: folder)
+        try await Library.change(bad) { $0.location = nil }
+        await first.open()
+        first.startAll()
+        try await finish(first)
+        let copies = first.entries.compactMapValues(\.copyID), url = folder.appending(path: "journal.jsonl")
+        try await Library.change(try #require(copies[bad])) { $0.location = CLLocation(latitude: 35, longitude: 139) }
+        try FileManager.default.removeItem(at: url)
+        for var entry in first.entries.values {   // the way version 1.0 wrote it down
+            (entry.originalModified, entry.date) = (nil, .now + 2)
+            try Journal(url: url).append(entry)
+        }
+
+        let runner = Runner(folder: folder), count = Library.count()
+        await runner.open()
+        #expect(runner.deletable.isEmpty && runner.waiting.count == runner.photos.count)
+        runner.startAll()
+        try await finish(runner)
+        #expect(runner.failures.map(\.originalID) == [bad] && runner.entries[bad]?.reason == .unlike && runner.entries[bad]?.problems == ["place"])
+        #expect(runner.deletable.count == runner.photos.count - 1 && runner.entries[good]?.copyID == copies[good] && Library.count() == count, "no second copies")
+        let later = Runner(folder: folder)
+        await later.open()
+        #expect(later.waiting.isEmpty && later.deletable.count == runner.deletable.count, "once is enough")
+    }
+
+    /// One photo can bring the app down, and then the next run would get to it and end again.
+    @Test func photosTheAppStoppedAtComeLastAndGetOneMoreTry() async throws {
+        var ids: [String] = []
+        for _ in 0..<4 { ids.append(try await Library.add(Library.samples[0])) }
+        let journal = Journal(url: folder.appending(path: "journal.jsonl"))
+        func write(_ id: String, _ state: Journal.State, _ reason: Journal.Reason? = nil) throws {
+            var entry = Journal.Entry(originalID: id, copyID: nil, filename: "", state: state, source: nil, originalBytes: 0, copyBytes: 0, problems: [], date: .now)
+            entry.reason = reason
+            try journal.append(entry)
+        }
+        for id in ids[0...1] { try write(id, .started) }
+        try write(ids[2], .failed, .stoppedTheApp)   // this one had its second chance
+        let runner = Runner(folder: folder)
+        await runner.open()
+        #expect(Set(runner.waiting.suffix(2).map(\.id)) == Set(ids[0...1]) && !runner.waiting.contains { $0.id == ids[2] })
+        runner.startAll()
+        try await finish(runner)
+        #expect(ids.map { runner.entries[$0]?.state } == [.verified, .verified, .failed, .verified] && runner.failures.map(\.originalID) == [ids[2]])
+
+        let lines = try record(), first = try #require(lines.dropFirst(3).firstIndex { ids[0...1].contains($0.originalID) })
+        #expect(lines.prefix(first).last { $0.originalID == ids[3] }?.state == .verified, "the others are finished first")
+        #expect(lines[3...].contains { $0.originalID == ids[3] && $0.state == .started }, "written down before the work begins")
+        // One at a time, and marked as failed in advance in case the app ends again.
+        #expect(lines[first...].map(\.state) == [.failed, .created, .verified, .failed, .created, .verified])
+
+        // Something else may have ended the app, so there has to be a way back.
+        runner.tryAgain()
+        try await finish(runner)
+        #expect(runner.entries[ids[2]]?.state == .verified && runner.failures.isEmpty)
+        #expect(try record()[lines.count...].map(\.state) == [.failed, .created, .verified])
+    }
+
+    /// iOS pauses apps in the background, and then an answer can come too late although the copy is fine.
+    @Test func aCopyIsNotCalledBadBecauseTheAnswerTookTooLong() {
+        var entry = Journal.Entry(originalID: "a", copyID: "b", filename: "", state: .started, source: nil, originalBytes: 0, copyBytes: 0, problems: [], date: .now)
+        #expect(Runner.entry(entry, after: Answer.TimedOut()).state == .created && Runner.entry(entry, after: PhotoStore.Failure.missing).state == .failed)
+        // On its second chance a photo is marked as failed in advance. That must not stick to it, or it would never be mentioned again.
+        (entry.state, entry.reason) = (.failed, .stoppedTheApp)
+        let late = Runner.entry(entry, after: Answer.TimedOut())
+        #expect(Choices.nextStep(after: late, inLibrary: ["a", "b"]) == .check(copyID: "b") && !Choices.stoppedTheApp(late), "the app did not end")
+        entry.copyID = nil
+        #expect(Runner.entry(entry, after: Answer.TimedOut()).state == .failed && Runner.entry(entry, after: Answer.TimedOut()).reason == .other)
+    }
+
+    @Test func aPausedRunFinishesWhatItStartedAndGoesOnLater() async throws {
+        for _ in 0..<9 { _ = try await Library.add(Library.samples[0]) }
+        let runner = Runner(folder: folder), count = Library.count()
+        await runner.open()
+        runner.startAll()
+        while runner.queueDone == 0 { try await Task.sleep(for: .milliseconds(20)) }
+        runner.pause()
+        try await finish(runner)
+        #expect(!runner.waiting.isEmpty && !runner.deletable.isEmpty && runner.failures.isEmpty)
+        #expect(runner.entries.values.allSatisfy { $0.state == .verified }, "nothing is left half done")
+        runner.startAll()
+        try await finish(runner)
+        #expect(runner.waiting.isEmpty && Library.count() == count + runner.photos.count, "one copy each")
+    }
+
+    @Test func photosTakenMeanwhileAreFoundOnComingBack() async throws {
+        let first = try await Library.add(Library.samples[0]), runner = Runner(folder: folder)
+        await runner.open()
+        let second = try await Library.add(Library.samples[1])
+        await runner.lookAgain()
+        #expect(runner.phase == .ready && Set(runner.photos.map(\.id)).isSuperset(of: [first, second]))
+    }
+
     /// iOS pauses the app when the screen locks, and looking through a large library takes a while.
     @Test func theScreenStaysOnWhileLookingForPhotos() async throws {
         _ = try await Library.add(Library.samples[0])
@@ -239,19 +399,87 @@ struct LibraryTests {
         #expect(runner.failures.isEmpty && runner.waiting.isEmpty)
     }
 
-    @Test func aCopyMadeJustBeforeACrashIsCheckedAndNotMadeAgain() async throws {
-        let id = try await Library.add(Library.samples[0]), photo = try #require(scanned(id))
-        let journal = Journal(url: folder.appending(path: "journal.jsonl"))
-        let copy = try await store.makeCopy(of: photo) { copyID, conversion in
-            try? journal.append(.init(originalID: id, copyID: copyID, filename: photo.filename, state: .created, source: conversion.source.rawValue,
-                                      originalBytes: photo.bytes, copyBytes: conversion.bytes, problems: [], date: .now))
+    /// Coming back makes the app look for new photos, and that may be the moment when someone starts a run.
+    @Test func aRunThatStartsWhileTheAppOpensAgainIsLeftAlone() async throws {
+        for _ in 0..<4 { _ = try await Library.add(Library.samples[0]) }
+        let runner = Runner(folder: folder), count = Library.count()
+        await runner.open()
+        let opening = Task { await runner.open() }
+        await Task.yield()
+        runner.startAll()
+        #expect(runner.phase == .converting)
+        await opening.value
+        #expect(runner.phase == .converting && UIApplication.shared.isIdleTimerDisabled)
+        try await finish(runner)
+        #expect(runner.waiting.isEmpty && Library.count() == count + runner.photos.count, "one copy each")
+    }
+
+    /// Makes a copy the way a run does, up to the point where it would be checked.
+    func copyButDoNotCheck(_ photo: RAWPhoto) async throws -> String {
+        let journal = Journal(url: folder.appending(path: "journal.jsonl")), lastChange = try store.lastChange(of: photo.id)
+        return try await store.makeCopy(of: photo) { copyID, conversion in
+            var entry = Journal.Entry(originalID: photo.id, copyID: copyID, filename: photo.filename, state: .created, source: conversion.source.rawValue,
+                                      originalBytes: photo.bytes, copyBytes: conversion.bytes, problems: [], date: .now)
+            entry.originalModified = lastChange
+            try? journal.append(entry)
         }
+    }
+
+    /// Until the app goes on, someone may already be writing on the copy. It looks just like the original.
+    @Test func whatSomeoneWroteOnACopyIsNotOverwritten() async throws {
+        let id = try await Library.add(Library.samples[0]), copy = try await copyButDoNotCheck(try #require(scanned(id)))
+        try await Library.change(copy) { $0.caption = "beach"; $0.addKeyword("sea") }
+        let runner = Runner(folder: folder)
+        await runner.open()
+        runner.startAll()
+        try await finish(runner)
+        #expect(runner.entries[id]?.state == .failed && runner.entries[id]?.reason == .unlike && runner.entries[id]?.problems == ["caption", "keywords"])
+        #expect(Library.asset(copy)?.extendedMetadata.caption == "beach" && Library.asset(copy)?.extendedMetadata.keywords == ["sea"])
+    }
+
+    @Test func aCopyMadeJustBeforeACrashIsCheckedAndNotMadeAgain() async throws {
+        let id = try await Library.add(Library.samples[0]), copy = try await copyButDoNotCheck(try #require(scanned(id)))
         let runner = Runner(folder: folder)
         await runner.open()
         #expect(runner.waiting.contains { $0.id == id } && !runner.deletable.contains { $0.originalID == id })
         runner.startAll()
         try await finish(runner)
         #expect(runner.entries[id]?.state == .verified && runner.entries[id]?.copyID == copy)
+        #expect(try record().filter { $0.originalID == id }.map(\.state) == [.created, .failed, .verified], "marked as failed in advance in case the app ends again")
+    }
+
+    @Test func aTrialWithoutEnoughSpaceDoesNotSayDone() async throws {
+        _ = try await Library.add(Library.samples[0])
+        let runner = Runner(folder: folder, minimumFreeSpace: .max)
+        await runner.open()
+        runner.startTrial()
+        try await finish(runner)
+        #expect(runner.notice == .lowSpace && runner.entries.isEmpty)
+    }
+
+    @Test func aTrialSaysHowManyPhotosWereConverted() async throws {
+        let small = try await Library.add(Library.publicSample("DJI Mini 3"))   // has only a small picture inside
+        _ = try await Library.add(Library.samples[0])
+        let runner = Runner(folder: folder)
+        await runner.open()
+        runner.startTrial()
+        try await finish(runner)
+        let good = runner.deletable.count
+        #expect(runner.entries[small]?.reason == .smallPicture && good > 0)
+        #expect(runner.notice == .trialReady(good, of: runner.queueTotal) && good < runner.queueTotal)
+        #expect(!Library.contents(ofAlbum: try trialAlbum()).contains(small))
+        // An edit gives it a finished picture. Then it can be converted, and it is no longer in the way of the other tests.
+        try await Library.cropToLeftHalf(small)
+        await runner.open()
+        runner.startAll()
+        try await finish(runner)
+        #expect(runner.entries[small]?.state == .verified && runner.failures.isEmpty)
+    }
+
+    func trialAlbum() throws -> String {
+        let options = PHFetchOptions()
+        options.predicate = NSPredicate(format: "localizedTitle == %@", Runner.trialAlbum)
+        return try #require(PHAssetCollection.fetchAssetCollections(with: .album, subtype: .albumRegular, options: options).firstObject).localIdentifier
     }
 
     @Test func theTrialPutsEachCopyRightAfterItsOriginal() async throws {
@@ -259,10 +487,7 @@ struct LibraryTests {
         await runner.open()
         runner.startTrial()
         try await finish(runner)
-        let options = PHFetchOptions()
-        options.predicate = NSPredicate(format: "localizedTitle == %@", Runner.trialAlbum)
-        let album = try #require(PHAssetCollection.fetchAssetCollections(with: .album, subtype: .albumRegular, options: options).firstObject)
-        let shown = Library.contents(ofAlbum: album.localIdentifier)
+        let shown = Library.contents(ofAlbum: try trialAlbum())
         for (original, copy) in runner.entries.values.compactMap({ entry in entry.copyID.map { (entry.originalID, $0) } }) {
             guard let place = shown.firstIndex(of: original) else { continue }   // hidden photos do not show in albums
             #expect(shown.indices.contains(place + 1) && shown[place + 1] == copy)

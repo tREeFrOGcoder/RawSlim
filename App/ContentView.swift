@@ -51,16 +51,17 @@ struct ContentView: View {
     // MARK: - Work
 
     private var summary: some View {
-        Section {
+        let converted = runner.converted
+        return Section {
             row("RAW photos", count: runner.photos.count, bytes: runner.photos.reduce(0) { $0 + $1.bytes })
-            row("Converted and checked", count: checked.count, bytes: checked.reduce(0) { $0 + $1.copyBytes })
+            row("Converted and checked", count: converted.count, bytes: converted.reduce(0) { $0 + $1.copyBytes })
             if let notice = runner.notice { text(for: notice).foregroundStyle(.orange) }
         } footer: { hiddenPhotosNote }
     }
 
     @ViewBuilder private var hiddenPhotosNote: some View {
         if !runner.foundHiddenPhotos {
-            Text("Hidden photos are not included. To include them, turn off Use Face ID in Settings → Apps → Photos → Albums, then reopen this app.")
+            Text("Hidden photos are not included. To include them, turn off Use Face ID in Settings → Apps → Photos → Albums and come back. You can turn it on again when you are done.")
         }
     }
 
@@ -89,7 +90,7 @@ struct ContentView: View {
                 .confirmationDialog("Are the RAW files backed up?", isPresented: $asksBeforeDeleting, titleVisibility: .visible) {
                     Button("Yes, delete the originals", role: .destructive, action: runner.deleteOriginals)
                 } message: {
-                    Text("The converted copies stay. The RAW files go to Recently Deleted and are gone for good after 30 days or once you empty it, with iCloud Photos on all your devices. In a Shared Library everyone else loses the photo: the copy is only in your own library.")
+                    Text("The converted copies stay. The RAW files go to Recently Deleted and are gone for good after 30 days or once you empty it, or at once if your iCloud storage is full. With iCloud Photos this happens on all your devices. Titles added on a Mac are lost. In a Shared Library everyone else loses the photo: the copy is only in your own library.")
                 }
         } header: { Text("2. Free the space") } footer: {
             if ready.isEmpty { Text("Only photos that passed every check can be deleted.") } else {
@@ -120,6 +121,7 @@ struct ContentView: View {
                     }
                     .accessibilityElement(children: .combine)
                 }
+                if reason == .stoppedTheApp { Button("Try these photos again", action: runner.tryAgain).disabled(runner.phase != .ready) }
             }
         } header: { Text("Not converted") } footer: { Text("These originals are kept.") }
     }
@@ -136,8 +138,6 @@ struct ContentView: View {
 
     // MARK: - Pieces
 
-    private var checked: [Journal.Entry] { runner.entries.values.filter { $0.state == .verified || $0.state == .deleted } }
-
     private func row(_ title: LocalizedStringKey, count: Int, bytes: Int64) -> some View {
         LabeledContent(title) { Text("\(count.formatted()) · \(size(bytes))").monospacedDigit() }
     }
@@ -146,6 +146,7 @@ struct ContentView: View {
         switch reason {
         case .inCloud: Text("Original is in iCloud")
         case .smallPicture: Text("No large picture in the RAW file")
+        case .stoppedTheApp: Text("RawSlim quit while converting")
         case .changed: Text("Changed after converting")
         case .unlike: Text("Copy differs from the original")
         case .other: Text("Could not be converted")
@@ -154,17 +155,18 @@ struct ContentView: View {
 
     private func advice(for reason: Journal.Reason) -> Text? {
         switch reason {
-        case .inCloud: Text("To include these, choose Download and Keep Originals in Settings → Apps → Photos and wait until they have arrived.")
+        case .inCloud: Text("To include these, choose Download and Keep Originals in Settings → Apps → Photos and wait until they have arrived. The iPhone needs room for all of them.")
+        case .stoppedTheApp: Text("It happened twice, so RawSlim leaves these photos alone until you try them again.")
         case .smallPicture: Text("The copy could not look the way the camera meant it. This is common with drones, other phones and other camera apps.")
-        case .changed: Text("Remove the copies and convert again, so that they include the change.")
-        case .unlike: Text("Remove the copies and convert again.")
+        case .changed: Text("Remove the copies and convert again, so that they include the change. Anything you changed on a copy is lost with it.")
+        case .unlike: Text("Remove the copies and convert again. Anything you changed on a copy is lost with it.")
         case .other: nil
         }
     }
 
     private func details(of entry: Journal.Entry, _ reason: Journal.Reason) -> String {
         switch reason {
-        case .inCloud, .smallPicture, .changed: ""
+        case .inCloud, .smallPicture, .changed, .stoppedTheApp: ""
         case .unlike: entry.problems.map { String(localized: String.LocalizationValue($0)) }.formatted(.list(type: .and, width: .narrow))
         case .other: entry.problems.joined(separator: ", ")
         }
@@ -175,6 +177,9 @@ struct ContentView: View {
     private func text(for notice: Runner.Notice) -> Text {
         switch notice {
         case .lowSpace: Text("Stopped: less than 1.5 GB free. Delete checked originals, empty Recently Deleted, then continue.")
+        case .trialReady(0, _): Text("None of these photos are converted yet. The reasons are listed below. If there are none, try again.")
+        case .trialReady(let done, let total) where done < total:
+            Text("Converted \(done) of \(total). Open the album “\(Runner.trialAlbum)” in Photos and swipe: each original is followed by its copy.")
         case .trialReady: Text("Done. Open the album “\(Runner.trialAlbum)” in Photos and swipe: each original is followed by its copy.")
         case .deleted(let count): Text("^[\(count) photo](inflect: true) moved to Recently Deleted.")
         case .failed(let reason): Text("Something went wrong: \(reason)")

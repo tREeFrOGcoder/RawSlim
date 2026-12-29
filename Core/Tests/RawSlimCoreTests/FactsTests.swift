@@ -110,6 +110,14 @@ import Testing
         #expect(try TIFF(FakeDNG(main: Self.preview, children: [raw], bigEndian: bigEndian).data()).rawSize() == [4032, 3024])
     }
 
+    /// A damaged file may fail, but it must not take the app down.
+    @Test func impossibleSizesInADamagedFileDoNoHarm() throws {
+        let raw = FakeDNG.Directory(width: 4032, height: 3024, photometric: 34892, crop: [4000])
+        #expect(try TIFF(FakeDNG(main: Self.preview, children: [raw]).data()).rawSize() == [4032, 3024])
+        let huge = FakeDNG.Directory(width: 0xFFFF_FFFF, height: 0xFFFF_FFFF)
+        #expect(try TIFF(FakeDNG(main: huge, children: [Self.preview]).data()).directories().filter(\.isJPEGPicture).max { $0.pixels < $1.pixels }?.value(.width) == 0xFFFF_FFFF)
+    }
+
     @Test func aTIFFWithoutRAWDataHasNone() throws {
         #expect(try TIFF(FakeDNG(main: Self.preview).data()).rawSize() == nil)
     }
@@ -166,6 +174,15 @@ import Testing
         #expect(original.lost(in: copy) == ["time zone"])
         original.utcOffset = nil; copy.utcOffset = 28800     // before iOS 27.3 the library does not tell
         #expect(original.lost(in: copy) == [])
+    }
+
+    /// Someone took it off in Photos, but it is still in the RAW file and the copy picks it up from there.
+    @Test func whatWasRemovedMustNotComeBack() {
+        let original = AssetFacts()
+        var copy = original; copy.latitude = 21.3; copy.longitude = -157.8
+        #expect(original.lost(in: copy) == ["place"])
+        copy = original; copy.caption = "beach"; copy.keywords = ["sea"]
+        #expect(original.lost(in: copy) == ["caption", "keywords"])
     }
 
     @Test func extraAlbumsAreFine() {
