@@ -93,15 +93,17 @@ xcodebuild test -project RawSlim.xcodeproj -scheme RawSlim -destination "$D"   #
   `tools/verify_library.py --journal journal.jsonl --before 删之前的Photos.sqlite --after 现在的Photos.sqlite`
 
 ## 装到手机
-免费的 Apple ID 就行。先在 Xcode → Settings → Apple Accounts 登录，手机打开 Developer Mode，然后：
+第一次：免费的 Apple ID 就行。在 Xcode → Settings → Apple Accounts 登录，手机打开 Developer Mode，从 Xcode 里运行一次，再到手机的 Settings → General → VPN & Device Management 里信任自己的账号。以后都只要：
 ```sh
-xcodebuild build -project RawSlim.xcodeproj -scheme RawSlim -configuration Release -destination "id=<手机编号>" \
-  -allowProvisioningUpdates -allowProvisioningDeviceRegistration DEVELOPMENT_TEAM=<团队编号> -derivedDataPath <编译目录>
-xcrun devicectl device install app --device <手机编号> <编译目录>/Build/Products/Release-iphoneos/RawSlim.app
+./install.sh        # 装上、更新或续签；走 Wi-Fi 或插线，手机锁着也行。之后 Mac 自己续
+./install.sh off    # 不再自动续
 ```
-- 团队编号：在 Xcode 里打开过一次工程之后，`defaults read com.apple.dt.Xcode IDEProvisioningTeamByIdentifier` 里的 `teamID`。别写进工程文件。
-- 第一次要在手机上信任：Settings → General → VPN & Device Management。
-- 免费签名 7 天到期，到期后同样再装一遍，App 里的进度记录还在（别先删 App）。
+- 免费签名 7 天到期。Mac 每 10 分钟看一眼，剩不到 3 天就重装一次，App 里的进度记录还在。手机不在旁边就下次再试；App 已经从手机上删了就不装；正在用也先不装（装的时候 App 会被关掉），只剩最后一天才硬装。
+- 后台任务用的是 `~/Library/Application Support/RawSlim` 里的一份拷贝，因为 macOS 不让后台任务读桌面上的文件夹。改完代码要再跑一次 `./install.sh`，拷贝才会更新。最近一次的经过在那里的 `renew.log` 和 `build.log`。
+- Mac 锁着屏时不行：系统不让 Xcode 读账号，它会说 `No Accounts`，看着像没登录（底下那层其实是 -25308 User interaction is not allowed）。所以脚本先看锁没锁屏，锁着就等下次。
+- 旧签名没过期时 Xcode 会一直用它，重新编译也不会延期，所以脚本先把旧的描述文件挪开。
+- 后台任务别标 `ProcessType` = `Background`：系统会把它压得极慢，光问手机几句话就要好几分钟。
+- `devicectl list devices` 找不到手机时照样返回成功，还在结果里打印一句话，别直接拿来当编号。
 
 ## 已知做不到的
 - 在 Mac 的「照片」里加的标题：iOS 没有接口能读，丢了也发现不了，所以删除前的提示和 README 里都写明。

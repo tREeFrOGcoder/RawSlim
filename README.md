@@ -64,7 +64,7 @@ RawSlim is not in the App Store. You need a Mac with Xcode 27.3 or later. A free
 3. Connect the iPhone and turn on Developer Mode in Settings → Privacy & Security.
 4. Choose the iPhone at the top of the Xcode window and press Run. The first time, trust your own account in Settings → General → VPN & Device Management.
 
-With a free account the app opens for 7 days. After that, press Run again. It remembers what it has done as long as you don't delete it or change the bundle identifier.
+With a free account the app opens for 7 days. To keep it working, run `./install.sh` once in the project folder. It installs the app over Wi-Fi or by cable, and from then on your Mac renews it by itself; `./install.sh off` stops that. RawSlim remembers what it has done as long as you don't delete it or change the bundle identifier.
 
 ## Work on it
 

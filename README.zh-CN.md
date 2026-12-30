@@ -64,7 +64,7 @@ RawSlim 没有上架 App Store，要用 Mac 和 Xcode 27.3 或更新的版本自
 3. 接上 iPhone，在「设置 → 隐私与安全性」里打开「开发者模式」。
 4. 在 Xcode 窗口顶部选这台 iPhone，按 Run。第一次要去「设置 → 通用 → VPN 与设备管理」信任你自己的账户。
 
-免费账户装的 App 能用 7 天，到期后再按一次 Run 就行。只要不删 App、不改 Bundle Identifier，它就记得之前转到哪了。
+免费账户装的 App 能用 7 天。想让它一直能用，在项目文件夹里跑一次 `./install.sh`：它走 Wi-Fi 或插线把 App 装上，之后你的 Mac 会自己续；`./install.sh off` 可以关掉。只要不删 App、不改 Bundle Identifier，它就记得之前转到哪了。
 
 ## 参与开发
 
